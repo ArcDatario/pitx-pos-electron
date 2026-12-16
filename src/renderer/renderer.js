@@ -54,7 +54,7 @@ function reportMoney(value, negative = false) {
   return negative && Number(value) ? `(${text})` : text;
 }
 
-function renderReport(report) {
+function buildReportHtml(report) {
   const m = report.metrics;
   const moneyRow = (label, value, negative = false, key = "") => `<div class="report-row ${key}"><span>${label}</span><strong>${reportMoney(value, negative)}</strong></div>`;
   const orderRows = report.orderTypes.length
@@ -68,17 +68,22 @@ function renderReport(report) {
     return `${month}/${day}/${year}`;
   };
   const dateLabel = report.startDate === report.endDate ? displayDate(report.startDate) : `${displayDate(report.startDate)} - ${displayDate(report.endDate)}`;
-  $("reportSheet").innerHTML = `
+  return `
     <div class="report-header"><div><div class="report-kicker">Report Title</div><h2>System Sales Summary</h2></div><div class="report-meta"><div><span>Business Dates</span><strong>${dateLabel}</strong></div><div><span>Locations</span><strong>${escapeHtml(report.location)}</strong></div></div></div>
     <div class="report-status-strip"><span class="report-status-total">Total: <strong>${report.statuses.total}</strong></span><span>Submitted: <strong>${report.statuses.submitted}</strong></span><span class="report-status-voided">Void: <strong>${report.statuses.voided}</strong></span><span class="report-status-failed">Failed: <strong>${report.statuses.failed}</strong></span><span class="report-status-pending">Pending: <strong>${report.statuses.pending}</strong></span></div>
     <div class="report-columns"><section><h3>Sales Metrics &amp; Summary</h3>${moneyRow("Net Sales", m.netSales)}${moneyRow("Tax Collected", m.taxCollected)}${moneyRow("Total Revenue", m.totalRevenue, false, "report-total")}${moneyRow("Service Charge", m.serviceCharge)}${moneyRow("Less: VAT", m.lessVat, true)}${moneyRow("Less: PWD Disc", m.lessPwd, true)}${moneyRow("Less: Sr Citizen Disc", m.lessSenior, true)}${moneyRow("Employee Discount", m.employeeDiscount)}${moneyRow("National Athlete", m.nationalAthlete)}${moneyRow("Solo Parent", m.soloParent)}${moneyRow("Other Discount", m.otherDiscount)}${moneyRow("Total Discounts", m.discountTotal, true, "report-total")}<h3 class="report-subsection">Promo</h3><div class="report-adjustment">With Approval includes National Athlete and Solo Parent amounts.</div><table class="report-table"><thead><tr><th>Promo Type</th><th>Amount</th></tr></thead><tbody><tr><td>With Approval</td><td>${fmt(report.promo.withApproval)}</td></tr><tr><td>Without Approval</td><td>${fmt(report.promo.withoutApproval)}</td></tr></tbody></table></section>
-      <section><h3>Order Type Breakdown</h3><table class="report-table"><thead><tr><th>Order Type</th><th>Net Sales</th><th>Adjustments</th></tr></thead><tbody>${orderRows}<tr class="report-total"><td>Totals</td><td>${fmt(orderTotal)}</td><td></td></tr></tbody></table><h3 class="report-subsection">Sales Type Breakdown</h3><table class="report-table"><thead><tr><th>Sales Type</th><th>Net Sales</th></tr></thead><tbody>${salesRows}<tr class="report-total"><td>Totals</td><td>${fmt(salesTotal)}</td></tr></tbody></table></section></div>`;
+      <section><h3>Order Type Breakdown</h3><table class="report-table"><thead><tr><th>Order Type</th><th>Net Sales</th><th>Adjustments</th></tr></thead><tbody>${orderRows}<tr class="report-total"><td>Totals</td><td>${fmt(orderTotal)}</td><td></td></tr></tbody></table><h3 class="report-subsection">Sales Type Breakdown</h3><table class="report-table"><thead><tr><th>Sales Type</th><th>Net Sales</th></tr></thead><tbody>${salesRows}<tr class="report-total"><td>Totals</td><td>${fmt(salesTotal)}</td><td></td></tr></tbody></table></section></div>`;
+}
+
+function renderReport(report) {
+  $("reportSheet").innerHTML = buildReportHtml(report);
   reportState.data = report;
   $("btnExportReport").disabled = false;
+  return buildReportHtml(report);
 }
 
 function buildReportPrintHtml() {
-  return `<!doctype html><html><head><meta charset="utf-8"><title>System Sales Summary</title><style>*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#172033;padding:28px;font-size:12px}h2{margin:2px 0 0;font-size:22px}h3{font-size:13px;border-bottom:2px solid #172033;padding-bottom:7px;margin:0 0 10px}.report-header{display:flex;justify-content:space-between;border-bottom:1px solid #cbd5e1;padding-bottom:16px}.report-kicker,.report-meta span{color:#64748b;font-size:10px;text-transform:uppercase;letter-spacing:.08em}.report-meta{text-align:right}.report-meta div{margin-bottom:5px}.report-meta strong{display:block}.report-status-strip{display:flex;flex-wrap:wrap;gap:12px 24px;background:#f1f5f9;padding:9px 12px;margin:16px 0}.report-status-total{font-weight:700}.report-status-voided,.report-status-failed{color:#b42318}.report-status-pending{color:#9a6700}.report-columns{display:grid;grid-template-columns:1fr 1.35fr;gap:28px}.report-row{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #e2e8f0}.report-row strong{font-variant-numeric:tabular-nums}.report-total{font-weight:700;border-top:2px solid #172033;border-bottom:2px solid #172033}.report-table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:7px;border-bottom:1px solid #e2e8f0}.report-table th:nth-child(n+2),.report-table td:nth-child(n+2){text-align:right}.report-adjustment{color:#64748b;font-size:10px;line-height:1.5;margin-top:3px}.report-subsection{margin-top:24px}</style></head><body>${$("reportSheet").innerHTML}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8"><title>System Sales Summary</title><style>*{box-sizing:border-box}body{font-family:Arial,sans-serif;color:#172033;padding:28px;font-size:12px}h2{margin:2px 0 0;font-size:22px}h3{font-size:13px;border-bottom:2px solid #172033;padding-bottom:7px;margin:0 0 10px}.report-header{display:flex;justify-content:space-between;border-bottom:1px solid #cbd5e1;padding-bottom:16px}.report-kicker,.report-meta span{color:#64748b;font-size:10px;text-transform:uppercase;letter-spacing:.08em}.report-meta{text-align:right}.report-meta div{margin-bottom:5px}.report-meta strong{display:block}.report-status-strip{display:flex;flex-wrap:wrap;gap:12px 24px;background:#f1f5f9;padding:9px 12px;margin:16px 0}.report-status-total{font-weight:700}.report-status-voided,.report-status-failed{color:#b42318}.report-status-pending{color:#9a6700}.report-columns{display:grid;grid-template-columns:1fr 1.35fr;gap:28px}.report-row{display:flex;justify-content:space-between;padding:7px 0;border-bottom:1px solid #e2e8f0}.report-row strong{font-variant-numeric:tabular-nums}.report-total{font-weight:700;border-top:2px solid #172033;border-bottom:2px solid #172033}.report-table{width:100%;border-collapse:collapse}.report-table th,.report-table td{text-align:left;padding:7px;border-bottom:1px solid #e2e8f0}.report-table th:nth-child(n+2),.report-table td:nth-child(n+2){text-align:right}.report-adjustment{color:#64748b;font-size:10px;line-height:1.5;margin-top:3px}.report-subsection{margin-top:24px}</style></head><body>${buildReportHtml(reportState.data)}</body></html>`;
 }
 
 $("btnGenerateReport").addEventListener("click", async () => {
@@ -113,6 +118,67 @@ $("btnExportReport").addEventListener("click", async () => {
   } catch (error) {
     $("reportStatus").textContent = `PDF export failed: ${error.message}`;
   }
+});
+
+const MS_PER_DAY = 24 * 60 * 60 * 1000;
+
+function listDays(start, end) {
+  const days = [];
+  const [sy, sm, sd] = start.split("-").map(Number);
+  const [ey, em, ed] = end.split("-").map(Number);
+  let d = Date.UTC(sy, sm - 1, sd);
+  const endD = Date.UTC(ey, em - 1, ed);
+  while (d <= endD) {
+    days.push(new Date(d).toISOString().slice(0, 10));
+    d += MS_PER_DAY;
+  }
+  return days;
+}
+
+$("btnChooseOutputFolder").addEventListener("click", async () => {
+  try {
+    const result = await window.pos.selectOutputFolder();
+    if (result.canceled) return;
+    $("reportOutputFolder").value = result.folderPath;
+  } catch (e) {
+    $("reportStatus").textContent = `Folder picker failed: ${e.message}`;
+  }
+});
+
+$("btnExportAllDays").addEventListener("click", async () => {
+  const start = $("reportStart").value;
+  const end = $("reportEnd").value;
+  const folder = $("reportOutputFolder").value;
+  if (!start || !end || start > end) {
+    $("reportStatus").textContent = "Enter a valid start and end date.";
+    return;
+  }
+  if (!folder) {
+    $("reportStatus").textContent = "Choose an output folder first.";
+    return;
+  }
+  const days = listDays(start, end);
+  let done = 0;
+  let failed = 0;
+  const errors = [];
+  for (let i = 0; i < days.length; i++) {
+    const day = days[i];
+    $("reportStatus").textContent = `Exporting ${day} (${i + 1} of ${days.length})...`;
+    try {
+      const report = await window.pos.getSalesReport(day, day);
+      reportState.data = report;
+      const html = buildReportPrintHtml();
+      const filePath = `${folder}/system-sales-summary-${day}.pdf`;
+      const result = await window.pos.exportReportPdfToPath(html, filePath);
+      if (result.ok) done++;
+      else { failed++; errors.push(`${day}: canceled`); }
+    } catch (e) {
+      failed++;
+      errors.push(`${day}: ${e.message}`);
+    }
+  }
+  $("reportStatus").textContent = `Multi-day export complete: ${done} saved, ${failed} failed. Folder: ${folder}`;
+  if (errors.length) console.error("Multi-day export errors:", errors);
 });
 
 // Formats a DATETIME2 value (string from tedious, or a Date) as a readable

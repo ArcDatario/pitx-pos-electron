@@ -10,7 +10,7 @@ function parseServer(serverStr: string): { server: string; instanceName?: string
   return instanceName ? { server, instanceName } : { server };
 }
 
-function buildMssqlConfig(sc: SqlServerConfig): sql.config {
+function buildMssqlConfig(sc: SqlServerConfig, requestTimeout = 30000): sql.config {
   const { server, instanceName } = parseServer(sc.server);
   return {
     server,
@@ -23,12 +23,12 @@ function buildMssqlConfig(sc: SqlServerConfig): sql.config {
       ...(instanceName ? { instanceName } : {}),
     },
     connectionTimeout: 8000,
-    requestTimeout: 30000,
+    requestTimeout,
   };
 }
 
-async function getPoolFor(sc: SqlServerConfig): Promise<ConnectionPool> {
-  const key = JSON.stringify(sc);
+async function getPoolFor(sc: SqlServerConfig, requestTimeout = 30000): Promise<ConnectionPool> {
+  const key = JSON.stringify({ ...sc, requestTimeout });
   const existing = pools.get(key);
   if (existing?.connected) {
     try {
@@ -42,7 +42,7 @@ async function getPoolFor(sc: SqlServerConfig): Promise<ConnectionPool> {
       }
     }
   }
-  const pool = new sql.ConnectionPool(buildMssqlConfig(sc));
+  const pool = new sql.ConnectionPool(buildMssqlConfig(sc, requestTimeout));
   pools.set(key, pool);
   await pool.connect();
   return pool;
@@ -57,6 +57,19 @@ export async function getPool(cfg: AppConfig): Promise<ConnectionPool> {
     ? cfg.dataSync.sqlserver
     : cfg.sqlserver;
   return getPoolFor(active);
+}
+
+/** Report aggregates over wide date ranges legitimately take longer than the
+ * default 30s request timeout, and node-mssql only supports pool-level
+ * requestTimeout (no per-request override) — so reports run on a separate
+ * pool with a 5-minute timeout while operational queries keep failing fast. */
+const REPORT_TIMEOUT_MS = 300000;
+
+async function getReportPool(cfg: AppConfig): Promise<ConnectionPool> {
+  const active = cfg.active_connection === "central"
+    ? cfg.dataSync.sqlserver
+    : cfg.sqlserver;
+  return getPoolFor(active, REPORT_TIMEOUT_MS);
 }
 
 async function verifyPayloadSyncSchema(p: ConnectionPool, source: boolean): Promise<void> {
@@ -322,13 +335,15 @@ export async function transfer(
           AND voidLine.amt < 0
           AND voidLine.FCRInvNumber IS NOT NULL
           AND voidLine.FCRInvNumber <> ''
-          -- A negative item line is a cancellation when the same FCR also
-          -- has positive item sales; only negative-only FCRs are full voids.
+          -- A negative check is a full void when it has no positive item
+          -- sales on that same check. The original sale can share its FCR
+          -- invoice number while using a different CheckNumber.
           AND NOT EXISTS (
               SELECT 1
               FROM dbo.v_salesdetails positiveLine
               WHERE positiveLine.BusinessDate = voidLine.BusinessDate
                 AND positiveLine.FCRInvNumber = voidLine.FCRInvNumber
+                AND positiveLine.CheckNumber = voidLine.CheckNumber
                 AND positiveLine.Transtype = 'Item Sale'
                 AND positiveLine.amt > 0
           )
@@ -1050,6 +1065,9 @@ export async function installCreateTable(cfg: AppConfig): Promise<void> {
       CREATE UNIQUE INDEX UX_dts_pitx_payload_receipt_no ON dbo.dts_pitx_payload(receipt_no)
         WHERE receipt_no IS NOT NULL;
       CREATE UNIQUE INDEX UX_dts_pitx_payload_sync_id ON dbo.dts_pitx_payload(sync_id);
+      CREATE INDEX IX_dts_pitx_payload_businessdate_status ON dbo.dts_pitx_payload(businessdate, status)
+        INCLUDE (locationname, ordertypename, netsales, vat, gc_sales, lessvat, lessPWD, lessSC, lessEMP,
+          lessNtnlAth, lessSoloparent, otherdiscount, voidtotal_amt, gc_excess, vatable_sales, sc_vat_excempt_sales);
     END
   `);
 }
@@ -1065,8 +1083,37 @@ export interface SalesReport {
   salesTypes: Array<{ salesType: string; netSales: number }>;
 }
 
+const reportIndexEnsured = new WeakSet<ConnectionPool>();
+
+/** One-time per pool: make sure the (businessdate, status) covering index used
+ * by the report (and fetchPendingByDate) exists. Existing databases created
+ * before this index was added to installCreateTable only have the
+ * receipt_no/sync_id unique indexes, which forces a full table scan for every
+ * date-range query. Failures are swallowed so a report still generates (via
+ * table scan) if the account lacks DDL permission to create the index. */
+async function ensureReportIndex(p: ConnectionPool): Promise<void> {
+  if (reportIndexEnsured.has(p)) return;
+  reportIndexEnsured.add(p);
+  try {
+    await p.request().query(`
+      IF NOT EXISTS (
+        SELECT 1 FROM sys.indexes
+        WHERE name = 'IX_dts_pitx_payload_businessdate_status'
+          AND object_id = OBJECT_ID('dbo.dts_pitx_payload')
+      )
+        CREATE INDEX IX_dts_pitx_payload_businessdate_status
+        ON dbo.dts_pitx_payload (businessdate, status)
+        INCLUDE (locationname, ordertypename, netsales, vat, gc_sales, lessvat, lessPWD, lessSC, lessEMP,
+          lessNtnlAth, lessSoloparent, otherdiscount, voidtotal_amt, gc_excess, vatable_sales, sc_vat_excempt_sales);
+    `);
+  } catch {
+    /* index creation is best-effort; queries fall back to a table scan */
+  }
+}
+
 export async function getSalesReport(cfg: AppConfig, startDate: string, endDate: string): Promise<SalesReport> {
-  const p = await getPool(cfg);
+  const p = await getReportPool(cfg);
+  await ensureReportIndex(p);
   const locationClause = cfg.filters.locationname ? " AND locationname = @location" : "";
   const submitted = `businessdate BETWEEN @start AND @end AND LOWER(status) = 'submitted'${locationClause}`;
   const range = `businessdate BETWEEN @start AND @end${locationClause}`;
@@ -1075,7 +1122,11 @@ export async function getSalesReport(cfg: AppConfig, startDate: string, endDate:
     if (cfg.filters.locationname) request.input("location", sql.VarChar, cfg.filters.locationname);
     return request;
   };
-  const metrics = (await base().query(`
+  // Metrics and sales-type totals share the same 'submitted' filter, so they
+  // are computed in a single scan; the three remaining scans run in parallel
+  // instead of sequentially against the pool.
+  const [metricsResult, statusRows, orderTypes] = await Promise.all([
+    base().query(`
     SELECT
       ISNULL(SUM(netsales), 0) AS netSales,
       ISNULL(SUM(vat), 0) AS taxCollected,
@@ -1084,14 +1135,13 @@ export async function getSalesReport(cfg: AppConfig, startDate: string, endDate:
       ISNULL(SUM(lessvat), 0) AS lessVat, ISNULL(SUM(lessPWD), 0) AS lessPwd,
       ISNULL(SUM(lessSC), 0) AS lessSenior, ISNULL(SUM(lessEMP), 0) AS employeeDiscount,
       ISNULL(SUM(lessNtnlAth), 0) AS nationalAthlete, ISNULL(SUM(lessSoloparent), 0) AS soloParent,
-      ISNULL(SUM(otherdiscount), 0) AS otherDiscount
+      ISNULL(SUM(otherdiscount), 0) AS otherDiscount,
+      ISNULL(SUM(vatable_sales), 0) AS vatable,
+      ISNULL(SUM(sc_vat_excempt_sales), 0) AS vatExempt
     FROM dbo.dts_pitx_payload WHERE ${submitted}
-  `)).recordset[0];
-  const statusRows = (await base().query(`SELECT LOWER(status) AS status, COUNT(*) AS count FROM dbo.dts_pitx_payload WHERE ${range} GROUP BY LOWER(status)`)).recordset;
-  const statuses = { total: 0, submitted: 0, voided: 0, pending: 0, failed: 0 };
-  for (const row of statusRows) if (row.status in statuses) statuses[row.status as keyof typeof statuses] = Number(row.count) || 0;
-  statuses.total = statuses.submitted + statuses.voided + statuses.failed;
-  const orderTypes = (await base().query(`
+  `),
+    base().query(`SELECT LOWER(status) AS status, COUNT(*) AS count FROM dbo.dts_pitx_payload WHERE ${range} GROUP BY LOWER(status)`),
+    base().query(`
     SELECT CASE WHEN LOWER(ISNULL(ordertypename, '')) LIKE '%pwd%' THEN 'PWD'
       WHEN LOWER(ISNULL(ordertypename, '')) LIKE '%senior%' OR LOWER(ISNULL(ordertypename, '')) LIKE '%citizen%' THEN 'Senior Citizen'
       ELSE ISNULL(ordertypename, 'Standard') END AS orderType,
@@ -1101,13 +1151,14 @@ export async function getSalesReport(cfg: AppConfig, startDate: string, endDate:
     GROUP BY CASE WHEN LOWER(ISNULL(ordertypename, '')) LIKE '%pwd%' THEN 'PWD'
       WHEN LOWER(ISNULL(ordertypename, '')) LIKE '%senior%' OR LOWER(ISNULL(ordertypename, '')) LIKE '%citizen%' THEN 'Senior Citizen'
       ELSE ISNULL(ordertypename, 'Standard') END ORDER BY orderType
-  `)).recordset;
-  const salesTypes = (await base().query(`
-    SELECT
-      ISNULL(SUM(vatable_sales), 0) AS vatable,
-      ISNULL(SUM(sc_vat_excempt_sales), 0) AS vatExempt
-    FROM dbo.dts_pitx_payload WHERE ${submitted}
-  `)).recordset[0];
+  `),
+  ]);
+  const metrics = metricsResult.recordset[0];
+  const statusRowsList = statusRows.recordset;
+  const orderTypesList = orderTypes.recordset;
+  const statuses = { total: 0, submitted: 0, voided: 0, pending: 0, failed: 0 };
+  for (const row of statusRowsList) if (row.status in statuses) statuses[row.status as keyof typeof statuses] = Number(row.count) || 0;
+  statuses.total = statuses.submitted + statuses.voided + statuses.failed;
   const discountTotal = ["lessVat", "lessPwd", "lessSenior", "employeeDiscount", "nationalAthlete", "soloParent", "otherDiscount"]
     .reduce((total, key) => total + (Number(metrics[key]) || 0), 0);
   return {
@@ -1116,10 +1167,10 @@ export async function getSalesReport(cfg: AppConfig, startDate: string, endDate:
       withApproval: (Number(metrics.nationalAthlete) || 0) + (Number(metrics.soloParent) || 0),
       withoutApproval: 0,
     },
-    orderTypes: orderTypes.map((row) => ({ orderType: String(row.orderType), netSales: Number(row.netSales) || 0, voids: Number(row.voids) || 0, gcExcess: Number(row.gcExcess) || 0 })),
+    orderTypes: orderTypesList.map((row: any) => ({ orderType: String(row.orderType), netSales: Number(row.netSales) || 0, voids: Number(row.voids) || 0, gcExcess: Number(row.gcExcess) || 0 })),
     salesTypes: [
-      { salesType: "Vatable", netSales: Number(salesTypes.vatable) || 0 },
-      { salesType: "VAT exempt", netSales: Number(salesTypes.vatExempt) || 0 },
+      { salesType: "Vatable", netSales: Number(metrics.vatable) || 0 },
+      { salesType: "VAT exempt", netSales: Number(metrics.vatExempt) || 0 },
       { salesType: "Zero Rated", netSales: 0 },
     ],
   };

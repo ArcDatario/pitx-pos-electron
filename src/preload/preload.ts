@@ -19,6 +19,8 @@ contextBridge.exposeInMainWorld("pos", {
   getSummary: (filters: unknown) => ipcRenderer.invoke("db:summary", filters),
   getSalesReport: (start: string, end: string) => ipcRenderer.invoke("report:get", { start, end }),
   exportReportPdf: (html: string, filename: string) => ipcRenderer.invoke("report:export-pdf", { html, filename }),
+  exportReportPdfToPath: (html: string, filePath: string) => ipcRenderer.invoke("report:export-pdf-to-path", { html, filePath }),
+  selectOutputFolder: () => ipcRenderer.invoke("dialog:select-folder"),
   getRecords: (filters: unknown, page: number, pageSize: number) =>
     ipcRenderer.invoke("db:records", { filters, page, pageSize }),
   exportTransactions: (filters: unknown) => ipcRenderer.invoke("db:export-xlsx", filters),

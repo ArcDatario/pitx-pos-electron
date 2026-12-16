@@ -144,6 +144,8 @@
             <div class="field"><label for="reportEnd">End date</label><input id="reportEnd" type="date" /></div>
             <button class="btn primary" id="btnGenerateReport">Generate</button>
             <button class="btn secondary" id="btnExportReport" disabled><i class="bi bi-file-earmark-pdf"></i> Export PDF</button>
+            <div class="field" style="margin-top:8px;"><label>Output folder</label><input id="reportOutputFolder" type="text" readonly placeholder="Choose a folder..." /><button class="btn secondary" id="btnChooseOutputFolder">Choose folder</button></div>
+            <button class="btn secondary" id="btnExportAllDays"><i class="bi bi-file-earmark-pdf"></i> Export All Days (PDF)</button>
           </div>
           <span class="status-text" id="reportStatus">Choose a date range.</span>
         </div>

@@ -409,6 +409,27 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow) {
     }
   });
 
+  ipcMain.handle("dialog:select-folder", async (_e) => {
+    const result = await dialog.showOpenDialog(getWindow(), {
+      title: "Select output folder for daily reports",
+      properties: ["openDirectory", "createDirectory"],
+    });
+    if (result.canceled || !result.filePaths.length) return { canceled: true };
+    return { canceled: false, folderPath: result.filePaths[0] };
+  });
+
+  ipcMain.handle("report:export-pdf-to-path", async (_e, args: { html: string; filePath: string }) => {
+    const reportWindow = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+    try {
+      await reportWindow.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(args.html)}`);
+      const pdf = await reportWindow.webContents.printToPDF({ printBackground: true, pageSize: "A4" });
+      await fs.writeFile(args.filePath, pdf);
+      return { ok: true, filePath: args.filePath };
+    } finally {
+      if (!reportWindow.isDestroyed()) reportWindow.close();
+    }
+  });
+
   ipcMain.handle(
     "db:records",
     async (_e, args: { filters: db.RecordFilters; page: number; pageSize: number }) => {
