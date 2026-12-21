@@ -88,13 +88,15 @@ async function runAutomationCycle(cfg: AppConfig, win: BrowserWindow) {
           });
           continue;
         }
+        await persistVoidFailure(cfg, rec, voidResult);
         send(win, "submit:event", {
-          type: voidResult.outcome === "rate_limited" ? "rate_limited" : "failed_retry",
+          type: voidResult.outcome === "rate_limited" ? "rate_limited" : voidResult.outcome === "terminal" ? "failed_terminal" : "failed_retry",
           guest_check_id: guestCheckId,
           void: true,
           message: `${guestCheckId}: Void failed: ${voidResult.message}`,
         });
       } catch (e: any) {
+        await persistVoidFailure(cfg, rec, { outcome: "retryable", message: e?.message ?? String(e), data: null, httpCode: null });
         send(win, "submit:event", {
           type: "failed_retry",
           guest_check_id: guestCheckId,
@@ -310,6 +312,23 @@ function isVoidRecord(rec: Record<string, any>): boolean {
   const voidQty = Number(upper.VOIDTOTAL_QTY ?? 0);
   const voidAmt = Number(upper.VOIDTOTAL_AMT ?? 0);
   return voidQty !== 0 || voidAmt !== 0;
+}
+
+/** Persists a failed void attempt so the row keeps an accurate status and
+ * last_error instead of staying stuck looking 'submitted' with nothing
+ * recorded. Mirrors what submitOne() already does when the post-submit void
+ * fails (markFailed / markRateLimited). */
+async function persistVoidFailure(cfg: AppConfig, rec: Record<string, any>, result: tsms.ApiResult): Promise<void> {
+  const guestCheckId = String(rec.GUESTCHECKID);
+  const currentRetryCount = Number(rec.retry_count ?? 0);
+  if (result.outcome === "rate_limited") {
+    await db.markRateLimited(cfg, guestCheckId, tsms.DEFAULT_RATE_LIMIT_SECONDS, `Void rate-limited: ${result.message}`);
+    return;
+  }
+  const backoff = result.outcome === "retryable"
+    ? tsms.BACKOFF_SECONDS[Math.min(currentRetryCount, tsms.BACKOFF_SECONDS.length - 1)]
+    : 0;
+  await db.markFailed(cfg, guestCheckId, `Void failed: ${result.message}`, currentRetryCount, cfg.worker.max_retries, backoff);
 }
 
 export function registerIpcHandlers(getWindow: () => BrowserWindow) {
@@ -597,6 +616,7 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow) {
       await db.markVoided(cfg, guestCheckId, {});
       return { ok: true, message: "Voided" };
     }
+    await persistVoidFailure(cfg, rec, result);
     return { ok: false, message: result.message };
   });
 
